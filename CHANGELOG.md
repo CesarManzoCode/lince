@@ -2,14 +2,25 @@
 
 Formato: una sección por versión, con los cambios y las decisiones que afectan al producto.
 
-## [Sin publicar]
+## K1 — Motor correcto en el subconjunto de desarrollo (2026-12-06)
+
+### Agregado
+
+- Motor `engines/lince` en Rust que se integra al tablero: `make compile`, `make index` y `make serve` construyen, indexan y responden el protocolo con los siete comandos (`COUNT`, `TOP_10`, `TOP_100`, `TOP_1000` y sus variantes `_COUNT`).
+- Consultas de término, frase, intersección (`+`), unión y exclusión (`-`), con puntuación BM25 (`k1 = 1.2`, `b = 0.75`) y los k mejores resultados; la sintaxis fuera de esa gramática responde `UNSUPPORTED`.
+- Índice en disco de un solo segmento (posteos y posiciones comprimidos en bloques de 128 con cotas block-max), construido por segmentos con memoria acotada y leído por mmap.
+- `lince-debug` y `tools/tantivy-topk` para comparar los 10 mejores de lince con los de Tantivy 0.26.0.
+- `tools/bench.py` para preparar el tablero, indexar, correr `make bench` y extraer los 10 mejores, sin sudo y con todo bajo `.work/`.
+- README del motor en inglés con tokenización, puntuación, diferencias con Lucene y diferencias de conteo documentadas (ninguna).
+
+### Resultado
+
+- Sobre las primeras 100 000 líneas del corpus y las 962 consultas del tablero: 0 respuestas `UNSUPPORTED` y conteos iguales a Tantivy 0.26 y Lucene 10.4.0 en todos los comandos de conteo, sin consultas excluidas; solapamiento medio de top-10 con Tantivy de al menos 0.95; indexado determinista.
+
+## K0 — Fundación
 
 ### Agregado
 
 - Contrato del motor (`vault/CONTRACT.md`): protocolo del tablero, gramática de consulta, BM25 con `k1 = 1.2` y `b = 0.75`, formato de índice, herramientas de medición y umbrales fijados antes de medir.
 - Investigación con revisiones fijadas del tablero, Tantivy 0.26.0 y Lucene 10.4.0 (`vault/RESEARCH.md`).
 - Comando único de chequeo (`make check`), CI que lo corre y licencia MIT.
-- Paquete Rust `engines/lince` con su Makefile, tokenizador (§4.1), parser de consultas (§4.2) y los binarios `lince-index`, `lince-serve` y `lince-debug` (aún mínimos).
-- Formato de índice (§5, D44), codificación FOR y VByte, normas `SmallFloat` y BM25 en `f32` (módulo `scoring`), indexador por segmentos con mezcla en flujo y cotas block-max (D45), lector por mmap con cursor de posteo; `lince-index` construye el índice desde el JSONL del corpus.
-- Evaluación de consultas (D46): término, frase en dos fases, conjunción con saltos, disyunción, MUST con SHOULD y exclusión; recolectores de conteo, top-k con montículo (desempate D43) y top-k más conteo. `lince-serve` responde el protocolo de §3.2 y `lince-debug` escribe los 10 mejores de §3.3.
-- `tools/bench.py` con los subcomandos `setup`, `index`, `bench` y `topk` (§6, D48), con sus pruebas en `tests/`; `tools/tantivy-topk` imprime los 10 mejores de Tantivy 0.26.0 en el formato de §3.3 (D17); README en inglés y `details.json` de `engines/lince`.
