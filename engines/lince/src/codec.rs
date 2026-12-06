@@ -41,27 +41,43 @@ pub fn pack(values: &[u32; BLOCK_LEN], width: u8, out: &mut Vec<u8>) {
     debug_assert_eq!(bits, 0);
 }
 
+/// Bytes of the zero-padded copy that [`unpack`] reads: a full block of 32-bit
+/// values plus the 8 bytes that the last word load can reach past it.
+const PADDED_LEN: usize = BLOCK_LEN * 4 + 8;
+
 /// Reads 128 values packed with `width` bits each from the start of `bytes`.
+///
+/// The packed bytes are copied into a zero-padded buffer, so every value is
+/// one unaligned 8-byte load, a shift and a mask; the width is a constant of
+/// each specialization, so LLVM unrolls the loop.
 pub fn unpack(bytes: &[u8], width: u8, out: &mut [u32; BLOCK_LEN]) {
     assert!(width <= 32, "invalid bit width {width}");
     if width == 0 {
         out.fill(0);
         return;
     }
-    let width = u32::from(width);
-    let mask = (1u64 << width) - 1;
-    let mut acc = 0u64;
-    let mut bits = 0u32;
-    let mut pos = 0;
-    for o in out.iter_mut() {
-        while bits < width {
-            acc |= u64::from(bytes[pos]) << bits;
-            pos += 1;
-            bits += 8;
-        }
-        *o = (acc & mask) as u32;
-        acc >>= width;
-        bits -= width;
+    let len = packed_len(width);
+    let mut buf = [0u8; PADDED_LEN];
+    buf[..len].copy_from_slice(&bytes[..len]);
+    macro_rules! dispatch {
+        ($($w:literal)*) => {
+            match width {
+                $($w => unpack_fixed::<$w>(&buf, out),)*
+                _ => unreachable!(),
+            }
+        };
+    }
+    dispatch!(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
+}
+
+#[inline(always)]
+fn unpack_fixed<const W: usize>(buf: &[u8; PADDED_LEN], out: &mut [u32; BLOCK_LEN]) {
+    let mask = (1u64 << W) - 1;
+    for (i, o) in out.iter_mut().enumerate() {
+        let bit = i * W;
+        let byte = bit / 8;
+        let word = u64::from_le_bytes(buf[byte..byte + 8].try_into().unwrap());
+        *o = ((word >> (bit % 8)) & mask) as u32;
     }
 }
 

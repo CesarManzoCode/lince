@@ -202,6 +202,49 @@ fn advance_reaches_random_targets() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// Positions are decoded per document from the 128-value chunks of the
+/// block's stream: documents whose positions span several chunks or end in
+/// the VByte tail, read in any subset and more than once, must match.
+#[test]
+fn positions_decode_per_document_across_chunks() {
+    let mut rng = Rng(SEED ^ 2);
+    let docs: Vec<(String, String)> = (0..300)
+        .map(|i| {
+            let len = match i % 5 {
+                0 => 300 + rng.below(200),
+                1 => 0,
+                _ => rng.below(60),
+            };
+            let words: Vec<&str> = (0..len)
+                .map(|_| if rng.below(3) == 0 { "y" } else { "x" })
+                .collect();
+            (format!("u{i}"), words.join(" "))
+        })
+        .collect();
+    let expected = brute_force(&docs);
+    let dir = temp_dir("lazy-positions");
+    build(&docs, &dir, lince::index::DEFAULT_MEMORY_BUDGET);
+    let index = Index::open(&dir).unwrap();
+    for term in ["x", "y"] {
+        let postings = &expected.terms[term];
+        let info = index.find_term(term.as_bytes()).unwrap();
+        for stride in [1, 2, 3, 7, 50] {
+            let mut cursor = index.postings(&info);
+            for (k, (doc, tf, positions)) in postings.iter().enumerate() {
+                assert_eq!(cursor.doc(), *doc);
+                if k % stride == 0 {
+                    assert_eq!(cursor.positions(), &positions[..], "{term} doc {doc}");
+                    assert_eq!(cursor.freq(), *tf);
+                    assert_eq!(cursor.positions(), &positions[..], "{term} doc {doc} again");
+                }
+                cursor.next();
+            }
+            assert_eq!(cursor.doc(), TERMINATED);
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn block_max_bounds_every_document() {
     let (expected, index, dir) = fixture("blockmax");

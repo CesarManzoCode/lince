@@ -11,7 +11,7 @@ use super::{
     BLOCK_HEADER_LEN, DICT_FILE, DICT_RECORD_LEN, FORMAT_VERSION, MAGIC, META_FILE, META_LEN,
     NORMS_FILE, POSITIONS_FILE, POSTINGS_FILE, TERMS_FILE, URL_OFFSETS_FILE, URLS_FILE,
 };
-use crate::codec::{BLOCK_LEN, read_stream};
+use crate::codec::{BLOCK_LEN, packed_len, read_block, read_stream, read_vbytes};
 use crate::scoring;
 
 /// Doc id returned by a cursor past its last document.
@@ -211,6 +211,12 @@ impl Index {
 /// block accessors are only meaningful before that. A cursor without
 /// frequencies decodes only the doc ids of each block and has no `freq()` nor
 /// `positions()`.
+///
+/// Moving decodes only the doc ids of a block. The frequencies of a block are
+/// decoded on the first `freq()` or `positions()` in it, and `positions()`
+/// decodes only the 128-value chunks of the block's position stream that hold
+/// the current document, so a document of a frequent term does not pay for
+/// the positions of the whole block.
 pub struct PostingCursor<'a> {
     postings: &'a [u8],
     positions: &'a [u8],
@@ -230,13 +236,52 @@ pub struct PostingCursor<'a> {
     /// Decoded documents of the current block.
     len: usize,
     docs: [u32; BLOCK_LEN],
+    /// Offset of the frequency stream of the current block in `postings`.
+    freqs_offset: usize,
+    freqs_ready: bool,
     freqs: [u32; BLOCK_LEN],
     idx: usize,
     doc: u32,
-    /// Absolute positions of the current block, decoded on demand.
-    positions_ready: bool,
-    position_buf: Vec<u32>,
-    position_starts: Vec<usize>,
+    /// Position stream of the current block, decoded on demand.
+    pos_state: PositionState,
+}
+
+/// Lazy decoding state of the position stream of one posting block: full
+/// chunks of 128 bit-packed values, then a VByte tail.
+struct PositionState {
+    /// `starts[i]..starts[i + 1]` are the stream indices of document `i`;
+    /// valid once `ready`.
+    ready: bool,
+    starts: [u32; BLOCK_LEN + 1],
+    /// Next chunk whose start is known and its offset in `positions`.
+    next_chunk: usize,
+    next_offset: usize,
+    /// The decoded chunk in `chunk`, or `usize::MAX`.
+    chunk_index: usize,
+    chunk: [u32; BLOCK_LEN],
+    tail_ready: bool,
+    tail: Vec<u32>,
+    /// Document index whose absolute positions are in `doc_positions`, or
+    /// `usize::MAX`.
+    doc_index: usize,
+    doc_positions: Vec<u32>,
+}
+
+impl PositionState {
+    fn new() -> PositionState {
+        PositionState {
+            ready: false,
+            starts: [0; BLOCK_LEN + 1],
+            next_chunk: 0,
+            next_offset: 0,
+            chunk_index: usize::MAX,
+            chunk: [0; BLOCK_LEN],
+            tail_ready: false,
+            tail: Vec::new(),
+            doc_index: usize::MAX,
+            doc_positions: Vec::new(),
+        }
+    }
 }
 
 impl<'a> PostingCursor<'a> {
@@ -263,12 +308,12 @@ impl<'a> PostingCursor<'a> {
             base: 0,
             len: 0,
             docs: [0; BLOCK_LEN],
+            freqs_offset: 0,
+            freqs_ready: false,
             freqs: [0; BLOCK_LEN],
             idx: 0,
             doc: TERMINATED,
-            positions_ready: false,
-            position_buf: Vec::new(),
-            position_starts: Vec::new(),
+            pos_state: PositionState::new(),
         };
         if cursor.num_blocks > 0 {
             cursor.load_header();
@@ -289,7 +334,6 @@ impl<'a> PostingCursor<'a> {
         } else {
             self.tail_len
         };
-        self.positions_ready = false;
     }
 
     /// Moves to the next block header without decoding it; false at the end.
@@ -308,6 +352,8 @@ impl<'a> PostingCursor<'a> {
         true
     }
 
+    /// Decodes the doc ids of the current block; frequencies and positions
+    /// wait until they are asked for.
     fn decode_block(&mut self) {
         let len = self.len;
         let mut pos = self.header + BLOCK_HEADER_LEN;
@@ -317,15 +363,23 @@ impl<'a> PostingCursor<'a> {
             doc += *d;
             *d = doc;
         }
-        if self.with_freqs {
-            read_stream(self.postings, &mut pos, &mut self.freqs[..len]);
-            debug_assert_eq!(pos, self.header + BLOCK_HEADER_LEN + self.data_len);
-            for f in &mut self.freqs[..len] {
-                *f += 1;
-            }
-        }
         debug_assert_eq!(doc, self.last_doc);
+        self.freqs_offset = pos;
+        self.freqs_ready = false;
+        self.pos_state.ready = false;
         self.idx = 0;
+    }
+
+    fn decode_freqs(&mut self) {
+        assert!(self.with_freqs, "cursor without frequencies");
+        let len = self.len;
+        let mut pos = self.freqs_offset;
+        read_stream(self.postings, &mut pos, &mut self.freqs[..len]);
+        debug_assert_eq!(pos, self.header + BLOCK_HEADER_LEN + self.data_len);
+        for f in &mut self.freqs[..len] {
+            *f += 1;
+        }
+        self.freqs_ready = true;
     }
 
     /// Current doc id, or [`TERMINATED`].
@@ -381,6 +435,9 @@ impl<'a> PostingCursor<'a> {
         F: FnMut(&[u32], &[u32]),
     {
         while self.doc < end {
+            if self.with_freqs && !self.freqs_ready {
+                self.decode_freqs();
+            }
             let docs = &self.docs[self.idx..self.len];
             let n = docs.partition_point(|&d| d < end);
             f(&docs[..n], &self.freqs[self.idx..self.idx + n]);
@@ -396,40 +453,69 @@ impl<'a> PostingCursor<'a> {
     }
 
     /// Term frequency in the current document.
-    pub fn freq(&self) -> u32 {
-        debug_assert!(self.with_freqs, "cursor without frequencies");
+    pub fn freq(&mut self) -> u32 {
+        if !self.freqs_ready {
+            self.decode_freqs();
+        }
         self.freqs[self.idx]
     }
 
     /// Positions of the term in the current document, ascending.
     pub fn positions(&mut self) -> &[u32] {
-        assert!(self.with_freqs, "cursor without frequencies");
-        if !self.positions_ready {
-            self.decode_positions();
+        if !self.freqs_ready {
+            self.decode_freqs();
         }
-        &self.position_buf[self.position_starts[self.idx]..self.position_starts[self.idx + 1]]
-    }
-
-    fn decode_positions(&mut self) {
-        self.position_starts.clear();
-        self.position_starts.push(0);
-        let mut total = 0;
-        for &freq in &self.freqs[..self.len] {
-            total += freq as usize;
-            self.position_starts.push(total);
+        let st = &mut self.pos_state;
+        if !st.ready {
+            let mut total = 0u32;
+            st.starts[0] = 0;
+            for (i, &freq) in self.freqs[..self.len].iter().enumerate() {
+                total += freq;
+                st.starts[i + 1] = total;
+            }
+            st.next_chunk = 0;
+            st.next_offset = self.positions_offset;
+            st.chunk_index = usize::MAX;
+            st.tail_ready = false;
+            st.doc_index = usize::MAX;
+            st.ready = true;
         }
-        self.position_buf.clear();
-        self.position_buf.resize(total, 0);
-        let mut pos = self.positions_offset;
-        read_stream(self.positions, &mut pos, &mut self.position_buf);
-        for w in self.position_starts.windows(2) {
+        if st.doc_index != self.idx {
+            let start = st.starts[self.idx] as usize;
+            let end = st.starts[self.idx + 1] as usize;
+            let total = st.starts[self.len] as usize;
+            st.doc_positions.clear();
+            let mut i = start;
+            while i < end {
+                let c = i / BLOCK_LEN;
+                let chunk_start = c * BLOCK_LEN;
+                if chunk_start + BLOCK_LEN <= total {
+                    st.load_chunk(self.positions, self.positions_offset, c);
+                    let stop = end.min(chunk_start + BLOCK_LEN);
+                    st.doc_positions
+                        .extend_from_slice(&st.chunk[i - chunk_start..stop - chunk_start]);
+                    i = stop;
+                } else {
+                    st.load_tail(
+                        self.positions,
+                        self.positions_offset,
+                        c,
+                        total - chunk_start,
+                    );
+                    st.doc_positions
+                        .extend_from_slice(&st.tail[i - chunk_start..end - chunk_start]);
+                    i = end;
+                }
+            }
+            // Deltas restart at each document.
             let mut acc = 0;
-            for p in &mut self.position_buf[w[0]..w[1]] {
+            for p in &mut st.doc_positions {
                 acc += *p;
                 *p = acc;
             }
+            st.doc_index = self.idx;
         }
-        self.positions_ready = true;
+        &st.doc_positions
     }
 
     /// Block-max score of the current block: no document of the block scores
@@ -441,6 +527,48 @@ impl<'a> PostingCursor<'a> {
     /// Last doc id of the current block ([`TERMINATED`] once exhausted).
     pub fn block_last_doc(&self) -> u32 {
         self.last_doc
+    }
+}
+
+impl PositionState {
+    /// Moves the known chunk start to chunk `c`, from the start of the stream
+    /// at `base` if `c` is behind it.
+    fn seek_chunk(&mut self, positions: &[u8], base: usize, c: usize) {
+        if c < self.next_chunk {
+            self.next_chunk = 0;
+            self.next_offset = base;
+        }
+        while self.next_chunk < c {
+            let width = positions[self.next_offset];
+            self.next_offset += 1 + packed_len(width);
+            self.next_chunk += 1;
+        }
+    }
+
+    /// Decodes the full chunk `c` into `chunk`.
+    fn load_chunk(&mut self, positions: &[u8], base: usize, c: usize) {
+        if self.chunk_index == c {
+            return;
+        }
+        self.seek_chunk(positions, base, c);
+        let mut pos = self.next_offset;
+        read_block(positions, &mut pos, &mut self.chunk);
+        self.chunk_index = c;
+        self.next_chunk = c + 1;
+        self.next_offset = pos;
+    }
+
+    /// Decodes the `len` VByte values that follow the `c` full chunks.
+    fn load_tail(&mut self, positions: &[u8], base: usize, c: usize, len: usize) {
+        if self.tail_ready {
+            return;
+        }
+        self.seek_chunk(positions, base, c);
+        self.tail.clear();
+        self.tail.resize(len, 0);
+        let mut pos = self.next_offset;
+        read_vbytes(positions, &mut pos, &mut self.tail);
+        self.tail_ready = true;
     }
 }
 
