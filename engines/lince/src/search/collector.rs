@@ -1,10 +1,12 @@
 //! Collectors: count without scores, top-k with a heap (score descending,
 //! ties by ascending doc id, D43) and top-k plus the total count (D06).
+//! `top_k` prunes (D05, D50); the exhaustive top-k stays for `TOP_k_COUNT`
+//! and as the reference of the tests.
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
-use super::{Scorer, build};
+use super::{Scorer, build, leaves, pruning};
 use crate::index::{Index, TERMINATED};
 use crate::query::Query;
 
@@ -71,6 +73,19 @@ impl TopK {
         }
     }
 
+    /// Score a new document must exceed to enter: documents arrive in
+    /// ascending doc id order, so one that ties the worst kept hit loses the
+    /// tie (D43). `-inf` while fewer than `k` hits are kept, `+inf` if `k == 0`.
+    pub fn threshold(&self) -> f32 {
+        if self.heap.len() < self.k {
+            f32::NEG_INFINITY
+        } else {
+            self.heap
+                .peek()
+                .map_or(f32::INFINITY, |worst| worst.0.score)
+        }
+    }
+
     /// Best first.
     pub fn into_sorted(self) -> Vec<Hit> {
         self.heap
@@ -104,8 +119,19 @@ pub fn count(index: &Index, query: &Query) -> u64 {
     count
 }
 
-/// The `k` best documents.
+/// The `k` best documents, with block-max pruning.
 pub fn top_k(index: &Index, query: &Query, k: usize) -> Vec<Hit> {
+    if k == 0 {
+        return Vec::new();
+    }
+    match leaves(index, query) {
+        Some(leaves) => pruning::top_k(leaves, k),
+        None => Vec::new(),
+    }
+}
+
+/// The `k` best documents, scoring every matching document.
+pub fn top_k_exhaustive(index: &Index, query: &Query, k: usize) -> Vec<Hit> {
     top_k_count(index, query, k).0
 }
 
@@ -157,6 +183,20 @@ mod tests {
         top.push(hit(7, 1.0));
         top.push(hit(2, 1.0));
         assert_eq!(top.into_sorted(), vec![hit(2, 1.0), hit(7, 1.0)]);
+    }
+
+    #[test]
+    fn threshold_is_the_worst_kept_score_once_full() {
+        let mut top = TopK::new(2);
+        assert_eq!(top.threshold(), f32::NEG_INFINITY);
+        top.push(hit(0, 2.0));
+        assert_eq!(top.threshold(), f32::NEG_INFINITY);
+        top.push(hit(1, 1.0));
+        assert_eq!(top.threshold(), 1.0);
+        // A later document with the threshold score does not enter.
+        top.push(hit(2, 1.0));
+        assert_eq!(top.into_sorted(), vec![hit(0, 2.0), hit(1, 1.0)]);
+        assert_eq!(TopK::new(0).threshold(), f32::INFINITY);
     }
 
     #[test]

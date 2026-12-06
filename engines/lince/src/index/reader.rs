@@ -178,6 +178,11 @@ impl Index {
         PostingCursor::new(&self.postings, &self.positions, info)
     }
 
+    /// Reader of the block headers of the term, on its first block.
+    pub fn skips(&self, info: &TermInfo) -> SkipReader<'_> {
+        SkipReader::new(&self.postings, info)
+    }
+
     /// Length norm byte (`int_to_byte4` of the token count) of `doc`.
     pub fn norm(&self, doc: u32) -> u8 {
         self.norms[doc as usize]
@@ -394,5 +399,79 @@ impl<'a> PostingCursor<'a> {
     /// Last doc id of the current block ([`TERMINATED`] once exhausted).
     pub fn block_last_doc(&self) -> u32 {
         self.last_doc
+    }
+}
+
+/// Walks the skip headers of one term without decoding any block, to read the
+/// block-max bound of the block that covers a doc id (contract D04, D05).
+/// Block `j` covers the doc ids from the last doc id of block `j - 1` plus one
+/// (0 for the first block) to its own last doc id; past the last block the
+/// range runs to [`TERMINATED`] with bound 0, since the term has no documents
+/// there.
+pub struct SkipReader<'a> {
+    postings: &'a [u8],
+    num_blocks: usize,
+    block: usize,
+    header: usize,
+    first_doc: u32,
+    last_doc: u32,
+    block_max: f32,
+}
+
+impl<'a> SkipReader<'a> {
+    fn new(postings: &'a [u8], info: &TermInfo) -> SkipReader<'a> {
+        let mut reader = SkipReader {
+            postings,
+            num_blocks: (info.df as usize).div_ceil(BLOCK_LEN),
+            block: 0,
+            header: info.postings_offset as usize,
+            first_doc: 0,
+            last_doc: TERMINATED,
+            block_max: 0.0,
+        };
+        if reader.num_blocks > 0 {
+            reader.load_header();
+        }
+        reader
+    }
+
+    fn load_header(&mut self) {
+        self.last_doc = u32_at(self.postings, self.header);
+        self.block_max = f32_at(self.postings, self.header + 16);
+    }
+
+    /// Moves forward to the first block whose last doc id is `>= target` and
+    /// returns that last doc id ([`TERMINATED`] past the last block). Never
+    /// moves backward: if `target` is before the current block, it stays.
+    pub fn seek(&mut self, target: u32) -> u32 {
+        while self.last_doc < target {
+            self.first_doc = self.last_doc + 1;
+            self.block += 1;
+            if self.block >= self.num_blocks {
+                self.block = self.num_blocks;
+                self.last_doc = TERMINATED;
+                self.block_max = 0.0;
+                break;
+            }
+            let data_len = u32_at(self.postings, self.header + 4) as usize;
+            self.header += BLOCK_HEADER_LEN + data_len;
+            self.load_header();
+        }
+        self.last_doc
+    }
+
+    /// First doc id covered by the current block.
+    pub fn first_doc(&self) -> u32 {
+        self.first_doc
+    }
+
+    /// Last doc id covered by the current block.
+    pub fn last_doc(&self) -> u32 {
+        self.last_doc
+    }
+
+    /// No document of the current block scores more for this term.
+    pub fn block_max_score(&self) -> f32 {
+        self.block_max
     }
 }

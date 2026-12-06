@@ -8,7 +8,7 @@
 //! verifications, so positions are read only for documents that already
 //! matched every other required clause.
 
-use crate::index::{PostingCursor, TERMINATED};
+use crate::index::{Index, PostingCursor, SkipReader, TERMINATED, TermInfo};
 use crate::scoring::Bm25;
 
 pub trait Scorer {
@@ -38,25 +38,51 @@ pub trait Scorer {
 
     /// Upper bound on the number of documents of the approximation.
     fn cost(&self) -> u64;
+
+    /// Upper bound of the score of every document. Without one it is
+    /// infinite and nothing is pruned.
+    fn max_score(&self) -> f32 {
+        f32::INFINITY
+    }
+
+    /// Prepares [`Scorer::block_max_score`] for the documents from `target`
+    /// on and returns the last doc id `end` it covers: no document in
+    /// `[target, end]` scores more. Does not move the documents.
+    fn shallow_advance(&mut self, _target: u32) -> u32 {
+        TERMINATED
+    }
+
+    /// Bound of the range of the last [`Scorer::shallow_advance`].
+    fn block_max_score(&self) -> f32 {
+        self.max_score()
+    }
 }
 
 pub type BoxedScorer<'a> = Box<dyn Scorer + 'a>;
 
-/// One term: the documents of its posting list.
+/// One term: the documents of its posting list. Its bounds are the block-max
+/// scores stored in the index, computed with the same [`Bm25`], so they are
+/// exact maxima of the `f32` scores.
 pub struct TermScorer<'a> {
     cursor: PostingCursor<'a>,
+    skips: SkipReader<'a>,
     bm25: Bm25,
     norms: &'a [u8],
     df: u32,
+    max_score: f32,
+    block_max: f32,
 }
 
 impl<'a> TermScorer<'a> {
-    pub fn new(cursor: PostingCursor<'a>, df: u32, bm25: Bm25, norms: &'a [u8]) -> Self {
+    pub fn new(index: &'a Index, info: &TermInfo, bm25: Bm25) -> Self {
         TermScorer {
-            cursor,
+            cursor: index.postings(info),
+            skips: index.skips(info),
             bm25,
-            norms,
-            df,
+            norms: index.norms(),
+            df: info.df,
+            max_score: info.max_score,
+            block_max: info.max_score,
         }
     }
 }
@@ -82,11 +108,37 @@ impl Scorer for TermScorer<'_> {
     fn cost(&self) -> u64 {
         u64::from(self.df)
     }
+
+    fn max_score(&self) -> f32 {
+        self.max_score
+    }
+
+    fn shallow_advance(&mut self, target: u32) -> u32 {
+        let end = self.skips.seek(target);
+        // The skip reader never moves back: if an earlier call left it past
+        // `target`, the range `[target, end]` spans several blocks and only
+        // the term maximum bounds it.
+        self.block_max = if self.skips.first_doc() <= target {
+            self.skips.block_max_score()
+        } else {
+            self.max_score
+        };
+        end
+    }
+
+    fn block_max_score(&self) -> f32 {
+        self.block_max
+    }
 }
 
 /// Moves every scorer of `order` to the first document `>= target` on which
 /// all of their approximations stop; returns it or [`TERMINATED`].
-fn leapfrog<S, F>(items: &mut [S], order: &[usize], mut target: u32, mut advance: F) -> u32
+pub(crate) fn leapfrog<S, F>(
+    items: &mut [S],
+    order: &[usize],
+    mut target: u32,
+    mut advance: F,
+) -> u32
 where
     F: FnMut(&mut S, u32) -> u32,
 {
@@ -236,6 +288,12 @@ impl Scorer for PhraseScorer<'_> {
 
     fn cost(&self) -> u64 {
         self.cost
+    }
+
+    /// The phrase is not bounded by blocks: its bound is `idf · (k1 + 1)`,
+    /// with the summed idf, over every document.
+    fn max_score(&self) -> f32 {
+        self.bm25.max_score()
     }
 }
 

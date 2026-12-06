@@ -22,7 +22,7 @@
 pub mod reader;
 pub mod writer;
 
-pub use reader::{Index, PostingCursor, TERMINATED, TermInfo};
+pub use reader::{Index, PostingCursor, SkipReader, TERMINATED, TermInfo};
 pub use writer::{DEFAULT_MEMORY_BUDGET, IndexStats, IndexWriter, MAX_INDEX_THREADS, index_jsonl};
 
 pub(crate) const MAGIC: &[u8; 8] = b"LINCEIDX";

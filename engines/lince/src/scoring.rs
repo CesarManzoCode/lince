@@ -100,6 +100,13 @@ impl Bm25 {
         let tf = tf as f32;
         self.weight * (tf / (tf + self.norm_factor[norm as usize]))
     }
+
+    /// `idf · (k1 + 1)`: no score reaches more. With a positive length factor
+    /// the rounded `tf / (tf + factor)` is at most 1 and rounding is monotonic,
+    /// so the bound holds for the `f32` scores, not just the real ones.
+    pub fn max_score(&self) -> f32 {
+        self.weight
+    }
 }
 
 #[cfg(test)]
@@ -164,6 +171,18 @@ mod tests {
         let bm25 = Bm25::new(1.5, 20.0);
         assert!(bm25.score(10, 2) > bm25.score(10, 1));
         assert!(bm25.score(10, 1) > bm25.score(60, 1));
+    }
+
+    #[test]
+    fn max_score_bounds_every_score() {
+        for (idf, avgdl) in [(0.01f32, 1.0f32), (1.5, 20.0), (9.7, 3.3), (25.0, 700.0)] {
+            let bm25 = Bm25::new(idf, avgdl);
+            for norm in 0..=255u8 {
+                for tf in [1u32, 2, 7, 100, 10_000, u32::MAX] {
+                    assert!(bm25.score(norm, tf) <= bm25.max_score());
+                }
+            }
+        }
     }
 
     #[test]
