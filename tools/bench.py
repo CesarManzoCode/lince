@@ -7,6 +7,7 @@ used. Each subcommand is idempotent and exits non-zero naming the failed step.
 
 import argparse
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -39,6 +40,15 @@ COMMANDS = [
     "TOP_10_COUNT",
     "TOP_100_COUNT",
     "TOP_1000_COUNT",
+]
+TAGS = [
+    "term",
+    "intersection",
+    "union",
+    "phrase",
+    "intersection_union",
+    "negated",
+    "two-phase-critic",
 ]
 SERVE_COMM = "lince-serve"
 RSS_POLL_SECONDS = 0.2
@@ -125,6 +135,107 @@ def sha256_file(path):
         for chunk in iter(lambda: f.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def mean_latency(entries, tag):
+    """Mean of every duration (µs) of the queries carrying `tag`, or None (§7.1)."""
+    total = 0
+    n = 0
+    for entry in entries:
+        if tag in entry.get("tags", []):
+            total += sum(entry["duration"])
+            n += len(entry["duration"])
+    return total / n if n else None
+
+
+def latency_rows(results, commands=COMMANDS, tags=TAGS):
+    """One row per (command, tag) with each engine's mean latency and the ratios.
+
+    Raises StepError if an engine has no duration for a cell, or if a reference
+    mean is zero (the ratio would be undefined): §7.2 forbids empty cells.
+    """
+    step = "table"
+    by_command = results.get("results", {})
+    rows = []
+    for command in commands:
+        engines = by_command.get(command)
+        if engines is None:
+            raise StepError(step, f"no results for command {command}")
+        for tag in tags:
+            row = {"command": command, "tag": tag}
+            for engine in ["lince"] + REFERENCES:
+                if engine not in engines:
+                    raise StepError(step, f"no results for {engine} in {command}")
+                mean = mean_latency(engines[engine], tag)
+                if mean is None:
+                    raise StepError(step, f"no durations for {engine} in {command}/{tag}")
+                row[engine] = mean
+            for engine in REFERENCES:
+                if row[engine] <= 0:
+                    raise StepError(step, f"zero latency for {engine} in {command}/{tag}")
+                row["lince/" + engine] = row["lince"] / row[engine]
+            rows.append(row)
+    return rows
+
+
+TABLE_COLUMNS = ["command", "tag", "lince"] + REFERENCES + ["lince/" + e for e in REFERENCES]
+
+
+def format_table(rows):
+    """Markdown table: latencies in µs with one decimal, ratios with two."""
+    lines = [
+        "| " + " | ".join(TABLE_COLUMNS) + " |",
+        "|" + "|".join(["---"] * 2 + ["---:"] * (len(TABLE_COLUMNS) - 2)) + "|",
+    ]
+    for row in rows:
+        cells = [row["command"], row["tag"]]
+        cells += [f"{row[e]:.1f}" for e in ["lince"] + REFERENCES]
+        cells += [f"{row['lince/' + e]:.2f}" for e in REFERENCES]
+        lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines) + "\n"
+
+
+def parse_elapsed(text):
+    """Seconds from `/usr/bin/time -v` wall clock: `m:ss.ss` or `h:mm:ss`."""
+    parts = text.strip().split(":")
+    if len(parts) == 2:
+        return int(parts[0]) * 60 + float(parts[1])
+    if len(parts) == 3:
+        return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+    raise ValueError(f"bad elapsed time: {text!r}")
+
+
+def parse_time_v(text):
+    """(`index_seconds`, `index_rss_kb`) from a `/usr/bin/time -v` report."""
+    seconds = None
+    rss = None
+    for line in text.splitlines():
+        key, sep, value = line.strip().rpartition(": ")
+        if not sep:
+            continue
+        if key.startswith("Elapsed (wall clock) time"):
+            seconds = parse_elapsed(value)
+        elif key == "Maximum resident set size (kbytes)":
+            rss = int(value)
+    if seconds is None or rss is None:
+        raise ValueError("wall clock time or maximum RSS missing")
+    return seconds, rss
+
+
+def read_num_docs(meta_bytes):
+    """`N` from `meta.bin`: magic `LINCEIDX`, version `u32`, `N` `u64` (§5)."""
+    if len(meta_bytes) < 20 or meta_bytes[:8] != b"LINCEIDX":
+        raise ValueError("bad meta.bin")
+    return int.from_bytes(meta_bytes[12:20], "little")
+
+
+def dir_bytes(path):
+    """Apparent size of `path` and everything under it, like `du -sb`."""
+    total = os.lstat(path).st_size
+    for root, dirs, files in os.walk(path):
+        for name in dirs + files:
+            total += os.lstat(os.path.join(root, name)).st_size
+    return total
 
 
 # Steps.
@@ -393,10 +504,62 @@ def cmd_topk(args):
         os.replace(tmp, dest)
 
 
+def cmd_table(args):
+    step = "table"
+    out = out_dir(args.corpus)
+    try:
+        results = json.loads((out / "results.json").read_text())
+    except (OSError, ValueError) as e:
+        raise StepError(step, e) from e
+    rows = latency_rows(results)
+    table = format_table(rows)
+    (out / "latency-table.md").write_text(table)
+    print(table, end="")
+    for engine in REFERENCES:
+        worst = max(rows, key=lambda r: r["lince/" + engine])
+        print(
+            f"max lince/{engine}: {worst['lince/' + engine]:.2f} "
+            f"({worst['command']}, {worst['tag']})"
+        )
+
+
+def cmd_metrics(args):
+    step = "metrics"
+    corpus = args.corpus
+    out = out_dir(corpus)
+    idx = clone_dir(corpus) / "engines" / "lince" / "idx"
+    try:
+        num_docs = read_num_docs((idx / "meta.bin").read_bytes())
+        index_bytes = dir_bytes(idx)
+        seconds, index_rss = parse_time_v((out / "time-index-lince.txt").read_text())
+        serve_rss = int((out / "serve-rss.txt").read_text().strip())
+    except (OSError, ValueError) as e:
+        raise StepError(step, e) from e
+    metrics = {
+        "num_docs": num_docs,
+        "index_seconds": seconds,
+        "index_bytes": index_bytes,
+        "index_rss_kb": index_rss,
+        "serve_rss_kb": serve_rss,
+    }
+    for key, value in metrics.items():
+        if value <= 0:
+            raise StepError(step, f"{key} is not positive: {value}")
+    (out / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
+    for key, value in metrics.items():
+        print(f"{key}: {value}")
+
+
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="subcommand", required=True)
-    for name, func in [("setup", cmd_setup), ("index", cmd_index), ("topk", cmd_topk)]:
+    for name, func in [
+        ("setup", cmd_setup),
+        ("index", cmd_index),
+        ("topk", cmd_topk),
+        ("table", cmd_table),
+        ("metrics", cmd_metrics),
+    ]:
         p = sub.add_parser(name)
         p.add_argument("--corpus", choices=["dev", "full"], required=True)
         p.set_defaults(func=func)
