@@ -86,7 +86,7 @@ consulta := cláusula (espacio+ cláusula)*
 cláusula := ("+" | "-")? (término | "\"" término (espacio+ término)* "\"")
 ```
 
-- Cada término se analiza con la tokenización de §4.1. Una frase de un solo token es una consulta de término.
+- Cada término se analiza con la tokenización de §4.1. Una frase de un solo token es una consulta de término. Un término sin comillas que produce cero o varios tokens, o una frase sin tokens, → `UNSUPPORTED` (no ocurre en `queries.txt`).
 - Sin prefijo: SHOULD. `+`: MUST. `-`: MUST_NOT.
 - Si hay al menos una cláusula MUST, los documentos que casan son los que casan con todas las MUST y con ninguna MUST_NOT; las SHOULD solo suman puntuación. Si no hay MUST, casan los que casan con al menos una SHOULD y con ninguna MUST_NOT. Solo MUST_NOT: no casa nada (como Lucene).
 - Frase: los términos aparecen en posiciones consecutivas, slop 0.
