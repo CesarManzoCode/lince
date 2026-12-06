@@ -10,3 +10,4 @@ Formato: una sección por versión, con los cambios y las decisiones que afectan
 - Investigación con revisiones fijadas del tablero, Tantivy 0.26.0 y Lucene 10.4.0 (`vault/RESEARCH.md`).
 - Comando único de chequeo (`make check`), CI que lo corre y licencia MIT.
 - Paquete Rust `engines/lince` con su Makefile, tokenizador (§4.1), parser de consultas (§4.2) y los binarios `lince-index`, `lince-serve` y `lince-debug` (aún mínimos).
+- Formato de índice (§5, D44), codificación FOR y VByte, normas `SmallFloat` y BM25 en `f32` (módulo `scoring`), indexador por segmentos con mezcla en flujo y cotas block-max (D45), lector por mmap con cursor de posteo; `lince-index` construye el índice desde el JSONL del corpus.

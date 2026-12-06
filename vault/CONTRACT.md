@@ -343,6 +343,14 @@ Razón: el README del tablero pide comunicación razonable y el método exige de
 A igual puntuación gana el id interno menor.
 Razón: es determinista y no cambia conteos; el solapamiento compara conjuntos.
 
+**D44. Disposición de bytes del índice.**
+Archivos `meta.bin`, `terms.bin`, `dict.bin` (registros de 40 bytes: desplazamiento `u64` y largo `u32` del término, `df` `u32`, desplazamientos `u64` de posteos y posiciones, cota del término `f32`, `u32` reservado), `postings.bin`, `positions.bin`, `norms.bin`, `urls.bin` y `urls.off` (`N + 1` desplazamientos `u64`). Cada bloque de posteo es una cabecera de 20 bytes (último doc id `u32`, largo de datos `u32`, desplazamiento absoluto de posiciones `u64`, cota block-max `f32`) seguida de los deltas de doc id (el primero respecto del último doc id del bloque anterior, o de 0) y de `tf - 1`; ambos en FOR si el bloque tiene 128 documentos y en VByte si es el último incompleto. Las posiciones de cada bloque de posteo forman su propio flujo (bloques FOR de 128 valores y cola VByte), de modo que la cabecera apunta al inicio de un flujo decodificable sin estado previo. El detalle vive en `engines/lince/src/index/mod.rs`.
+Razón: §5 fija el contenido pero no los anchos ni el orden; cabeceras intercaladas con los datos permiten saltar bloque a bloque leyendo solo 20 bytes, y flujos de posiciones por bloque evitan un segundo índice de saltos para posiciones.
+
+**D45. Segmentos temporales y mezcla.**
+El presupuesto de memoria se estima con la capacidad de los vectores de posteo y un costo fijo por término; al superarlo, tras el documento en curso, los términos se ordenan por bytes y se vuelcan a `segment-NNNNN.tmp` (VByte: término, `df`, delta de doc id, `tf`, deltas de posición). La mezcla corre siempre, incluso con un solo segmento, y los temporales se borran al final; `meta.bin` se escribe al último. Las normas (un byte por documento) quedan en memoria y las urls se escriben en flujo.
+Razón: con el mismo camino de escritura el índice final no depende del presupuesto (es idéntico byte a byte con uno o muchos segmentos), y la cota block-max necesita `N`, `avgdl` y `df` finales, que solo se conocen tras leer todo el corpus.
+
 ## 10. Contradicciones resueltas
 
 - Idioma: la documentación del proyecto va en español, pero el README de `engines/lince` va en inglés porque es parte del PR al tablero (D38).
