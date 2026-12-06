@@ -21,6 +21,9 @@ make -C engines/lince compile   # binarios del motor
 CORPUS=/ruta/a/corpus.json make -C engines/lince index
 make -C engines/lince --no-print-directory serve   # protocolo del tablero por stdin/stdout
 python3 tools/bench.py setup --corpus dev           # tablero, JDK portable y referencias en .work/
+python3 tools/bench.py index --corpus dev           # indexa lince en el clon con /usr/bin/time -v
+python3 tools/bench.py bench --corpus dev           # make bench con los siete comandos
+python3 tools/bench.py topk --corpus dev            # 10 mejores de lince y de Tantivy
 ```
 
 ## Resultados

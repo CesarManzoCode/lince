@@ -1,0 +1,15 @@
+[package]
+name = "tantivy-topk"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Prints Tantivy 0.26.0 top-10 hits in lince's debug format (measurement tool)"
+publish = false
+
+[dependencies]
+tantivy = "=0.26.0"
+serde_json = "1"
+
+[profile.release]
+lto = true
+opt-level = 3

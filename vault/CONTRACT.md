@@ -236,7 +236,7 @@ Los de §7.1.
 Razón: las referencias dan 0 diferencias de conteo entre sí, así que 3 exclusiones solo cubren casos raros; con la misma fórmula y normas que Tantivy el top-10 solo debería diferir por empates y redondeo; 3.0 pone a lince en el mismo orden de magnitud sin exigir paridad con motores de años; los picos de RSS dejan memoria para el sistema y la caché de páginas en 14 GiB.
 
 **D17. Salida de depuración y referencia de Tantivy.**
-`lince-debug` y `tools/tantivy-topk` con el formato de §3.3; `tantivy-topk` usa `tantivy = "0.26"` con el `Cargo.lock` del adaptador del tablero (tantivy 0.26.0) y el mismo `QueryParser` sobre el campo `text`.
+`lince-debug` y `tools/tantivy-topk` con el formato de §3.3; `tantivy-topk` usa `tantivy = "=0.26.0"` con un `Cargo.lock` partido del del adaptador del tablero y el mismo `QueryParser` sobre el campo `text` con `TokenizerManager::default()`; toma los 10 mejores con `TopDocs::with_limit(10).order_by_score()` y los reordena por puntuación descendente y `DocAddress` ascendente; una consulta que el parser rechaza sale sin resultados.
 Razón: el protocolo solo transmite conteos y el adaptador de Tantivy no imprime ids; comparar por url evita depender de los ids internos.
 
 **D18. Instalación de Java, CMake y compiladores.**
@@ -358,6 +358,10 @@ Razón: el orden de suma fijo hace reproducibles las puntuaciones exactas en la 
 **D47. Lectura de líneas en `lince-serve`.**
 Se lee por bytes hasta `\n` y se quita un `\r` final; una línea que no es UTF-8 responde `UNSUPPORTED`; un índice que no abre termina con error en stderr sin escribir en stdout.
 Razón: el protocolo exige una línea por línea de entrada (§3.2) y una línea mal codificada no debe cortar la corrida.
+
+**D48. Detalles de `tools/bench.py`.**
+El clon se hace con `git clone` y `git checkout` de la revisión fijada, sin submódulos. `setup --corpus dev` asegura antes el clon y el `corpus.json` de `full` (`make corpus` con `CORPUS` apuntando a un temporal que se renombra al terminar) y copia sus primeras 100 000 líneas. La copia del motor usa `git ls-files engines/lince`, borra lo demás del destino y conserva `idx/` y `target/`. El JDK se descarga en `.work/downloads/`, se verifica su sha256, se extrae en `.work/jdk-21.0.8+9` y `.work/jdk` es un enlace simbólico a ese directorio. Sin la marca `refs-indexed` se borra `idx/` de `tantivy-0.26` y `lucene-10.4.0` antes de indexarlos. `bench` pasa por línea de comandos `COMMANDS="COUNT TOP_10 TOP_100 TOP_1000 TOP_10_COUNT TOP_100_COUNT TOP_1000_COUNT"` y muestrea cada 0.2 s `VmHWM` de `/proc/<pid>/status` de los procesos con `comm` igual a `lince-serve`; `serve-rss.txt` contiene el máximo en kB. Cada paso fallido termina con código 1 y su nombre en stderr.
+Razón: el objetivo `idx` de Tantivy no reindexa si el directorio existe; un `corpus.json` a medio descargar no debe pasar por completo; el muestreo periódico basta porque `VmHWM` es monótono y el error es a lo sumo el crecimiento del último intervalo [hipótesis: despreciable frente al umbral de 8 GiB].
 
 ## 10. Contradicciones resueltas
 
