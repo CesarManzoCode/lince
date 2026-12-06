@@ -1,0 +1,350 @@
+# Contrato de lince
+
+Fuente única de lo que el sistema debe hacer y de las decisiones de diseño cerradas. Las fuentes con revisión fijada están en `vault/RESEARCH.md`; los límites, solo en `LIMITATIONS.md`.
+
+Convención: **[hecho]** verificado en fuente o en esta máquina; **[diseño]** decisión aceptada; **[hipótesis]** pendiente de medir.
+
+## 1. Qué es
+
+lince es un motor de búsqueda de texto completo escrito desde cero (índice invertido, BM25, consultas booleanas, de frase y top-k) que se integra como `engines/lince` al tablero [search-benchmark-game](https://github.com/quickwit-oss/search-benchmark-game), indexa su corpus completo (Wikipedia en inglés), responde su protocolo sin `UNSUPPORTED`, da los mismos conteos que Tantivy 0.26 y Lucene 10.4.0 medidos en la misma máquina, y se propone al tablero con un pull request.
+
+No envuelve ni reutiliza el núcleo de Tantivy, Lucene, PISA ni otro motor. Tantivy solo aparece en `tools/tantivy-topk/`, una herramienta de medición que lee el índice de Tantivy para comparar los 10 mejores; no forma parte del motor.
+
+## 2. Disposición del repositorio [diseño]
+
+```
+engines/lince/            carpeta autocontenida que se copia tal cual al tablero
+  Makefile                objetivos compile, index, serve, clean
+  README.md               en inglés (ver D38): Tokenization, Scoring, Differences from Lucene,
+                          Documented count differences
+  details.json            lista JSON de frases, como los demás motores del tablero
+  Cargo.toml, Cargo.lock  paquete Rust "lince"
+  src/lib.rs, src/...     motor
+  src/bin/lince-index.rs  construye el índice
+  src/bin/lince-serve.rs  protocolo del tablero
+  src/bin/lince-debug.rs  salida de depuración de los 10 mejores
+tools/bench.py            orquestación local del tablero y reportes (solo biblioteca estándar de Python)
+tools/tantivy-topk/       paquete Rust que imprime los 10 mejores de Tantivy 0.26.0
+tests/                    pruebas de Python (unittest) de tools/
+bench/results/            resultados publicados de la corrida completa
+Makefile                  objetivo único `check`
+.work/                    área de trabajo local, ignorada por git (clones, corpus, JDK, salidas)
+```
+
+Las pruebas de Rust viven junto al código (`#[cfg(test)]` y `engines/lince/tests/`).
+
+## 3. Integración con el tablero [hecho salvo donde se indica]
+
+Revisión fijada del tablero: `4c3b748649d7d18bcc53aff1d8f350f4fa11779f`.
+
+- El cliente (`src/client.py`) lanza `make --no-print-directory serve` en `engines/<motor>/`, envía `<COMANDO>\t<consulta>\n` y lee una línea por consulta: un entero o `UNSUPPORTED` (que guarda como `count: -1`). Cualquier otra línea rompe la corrida (`int(recv)`).
+- `results.json` = `{"details": {...}, "results": {COMANDO: {motor: [{"query", "tags", "count", "duration": [µs ordenados]}]}}}`.
+- El Makefile raíz exporta `CORPUS := $(shell pwd)/corpus.json` y admite por línea de comandos `ENGINES`, `COMMANDS`, `WARMUP_TIME` (60) y `NUM_ITER` (10). `COMMANDS` por defecto no trae `TOP_10_COUNT` ni `TOP_1000_COUNT`; lince siempre corre con los siete (ver §7).
+- Los adaptadores de Tantivy 0.26 y Lucene 10.4.0 imprimen `1` para `TOP_10`, `TOP_100` y `TOP_1000`, y el conteo total para `COUNT` y `TOP_k_COUNT`.
+- `corpus.json`: una línea JSON `{"id": url, "text": ..., "sort_field": entero}` por artículo; `text` está en minúsculas y toda racha de no letras ASCII se reemplazó por un espacio, así que solo contiene `[a-z ]`.
+- `queries.txt`: 962 consultas; solo usan `a-z`, espacio, `"`, `+` y `-`.
+
+### 3.1 Makefile de `engines/lince` [diseño]
+
+| Objetivo | Efecto |
+|---|---|
+| `compile` | `RUSTFLAGS='-C target-cpu=native' cargo build --release` de los tres binarios en `target/release/` |
+| `index` | si no existe `idx/`: construye en `idx.tmp/` con `target/release/lince-index idx.tmp < $(CORPUS)` y renombra a `idx/` |
+| `serve` | `@target/release/lince-serve idx`; no escribe nada más en stdout |
+| `clean` | borra `idx/`, `idx.tmp/` y `target/` |
+
+`CORPUS` lo exporta el Makefile del tablero; fuera de él se pasa en el entorno.
+
+### 3.2 Protocolo de `lince-serve` [diseño]
+
+- Por cada línea de stdin escribe exactamente una línea en stdout y hace flush.
+- `COUNT` → número de documentos que casan. `TOP_10`, `TOP_100`, `TOP_1000` → calcula los k mejores y escribe `1`. `TOP_10_COUNT`, `TOP_100_COUNT`, `TOP_1000_COUNT` → calcula los k mejores y escribe el número total de documentos que casan.
+- Comando desconocido, línea sin tabulador o consulta fuera de la gramática (§4.2) → `UNSUPPORTED`.
+
+### 3.3 Salida de depuración [diseño]
+
+`target/release/lince-debug idx < queries.txt` y `tools/tantivy-topk/target/release/tantivy-topk <idx de tantivy> < queries.txt` leen las líneas JSON de `queries.txt` y escriben, por cada una y en el mismo orden, una línea JSON:
+
+```
+{"query": "<consulta>", "hits": [{"id": "<url>", "score": <float>}, ...]}
+```
+
+con los 10 mejores en orden de puntuación descendente (empates: id interno ascendente). `id` es el campo `id` del corpus, de modo que se comparan documentos entre motores aunque sus ids internos difieran.
+
+## 4. Semántica de búsqueda
+
+### 4.1 Tokenización [diseño]
+
+Un token es una secuencia máxima de caracteres alfanuméricos Unicode, pasada a minúsculas; un token de más de 255 caracteres se parte en trozos de 255 (es lo que hace el StandardTokenizer de Lucene con su `maxTokenLength` por defecto [hecho]). Sin stemming ni palabras vacías. Las posiciones son consecutivas desde 0 por documento. Sobre el corpus del tablero (`[a-z ]`) equivale a partir por espacios.
+
+Diferencia conocida: Tantivy (`default`) descarta tokens de 40 bytes o más [hecho]; lince los conserva como Lucene. Se documenta en el README del motor.
+
+### 4.2 Gramática de consulta [diseño]
+
+```
+consulta := cláusula (espacio+ cláusula)*
+cláusula := ("+" | "-")? (término | "\"" término (espacio+ término)* "\"")
+```
+
+- Cada término se analiza con la tokenización de §4.1. Una frase de un solo token es una consulta de término.
+- Sin prefijo: SHOULD. `+`: MUST. `-`: MUST_NOT.
+- Si hay al menos una cláusula MUST, los documentos que casan son los que casan con todas las MUST y con ninguna MUST_NOT; las SHOULD solo suman puntuación. Si no hay MUST, casan los que casan con al menos una SHOULD y con ninguna MUST_NOT. Solo MUST_NOT: no casa nada (como Lucene).
+- Frase: los términos aparecen en posiciones consecutivas, slop 0.
+- Cualquier otra sintaxis de Lucene (paréntesis, `campo:`, `~`, `^`, comodines, `AND`/`OR`/`NOT`) → `UNSUPPORTED`.
+
+### 4.3 Puntuación BM25 [diseño, fórmula verificada en Tantivy 0.26.0 y Lucene 10.4.0]
+
+En `f32`, con `k1 = 1.2`, `b = 0.75`:
+
+- `idf(t) = ln(1 + (N - df + 0.5) / (df + 0.5))`, con `N` = número total de documentos del índice.
+- `avgdl = total_tokens / N`.
+- `dl` = longitud del documento codificada en un byte con `SmallFloat.intToByte4` de Lucene y decodificada con `byte4ToInt` (tabla idéntica a `FIELD_NORMS_TABLE` de Tantivy [hecho]).
+- Término: `idf · (k1 + 1) · tf / (tf + k1 · (1 - b + b · dl / avgdl))`.
+- Frase: igual, con `tf` = número de apariciones de la frase y `idf` = suma de los idf de sus términos.
+- Booleana: suma de las puntuaciones de las cláusulas MUST y SHOULD que casan; MUST_NOT no puntúa.
+
+Es la fórmula de Tantivy 0.26 y de `BM25Similarity()` de Lucene (que omite el factor constante `k1 + 1`, sin efecto en el orden). El adaptador de Lucene del tablero usa `BM25Similarity(0.9, 0.4)` [hecho]; por eso el top-k se compara con Tantivy y la diferencia se documenta.
+
+## 5. Índice en disco [diseño]
+
+Un directorio `idx/` con un solo segmento final, enteros little-endian:
+
+- `meta.bin`: magia `LINCEIDX`, versión de formato, `N`, `total_tokens`, número de términos.
+- Diccionario: bytes de términos concatenados más una tabla de registros de tamaño fijo ordenada por bytes del término (búsqueda binaria sobre mmap). Cada registro: posición y largo del término, `df`, desplazamiento de su lista de posteo y de posiciones, y la cota máxima de puntuación del término.
+- Posteos: bloques de 128 documentos. Cada bloque guarda deltas de doc id y frecuencias empaquetados en bits (FOR, ancho por bloque) y una cabecera de salto: último doc id del bloque, largo en bytes, desplazamiento de sus posiciones y cota block-max (`f32`, la puntuación máxima real del bloque calculada con la fórmula de §4.3 y las estadísticas finales). El último bloque incompleto va en VByte.
+- Posiciones: deltas por documento, empaquetados en bits en bloques de 128 valores, cola en VByte.
+- `norms`: un byte por documento.
+- Ids de documento: urls concatenadas más tabla de desplazamientos.
+
+Doc id interno = número de línea (desde 0) del documento en el corpus leído. Todo el índice se abre con mmap de solo lectura.
+
+## 6. Herramientas de medición (`tools/bench.py`) [diseño]
+
+Todo vive bajo `.work/`. `<C>` es `dev` (primeras 100 000 líneas de `corpus.json`) o `full` (corpus completo).
+
+| Subcomando | Efecto (idempotente) |
+|---|---|
+| `setup --corpus C` | clona el tablero en `.work/C/search-benchmark-game` en la revisión fijada (sin submódulos); copia los archivos versionados de `engines/lince` a su `engines/lince`, conservando `idx/` y `target/`; instala el JDK portable en `.work/jdk` (Temurin 21.0.8+9, sha256 verificado); para `full` corre `make corpus` del tablero si falta `corpus.json`; para `dev` toma las primeras 100 000 líneas del `corpus.json` de `full`; compila `tantivy-0.26`, `lucene-10.4.0`, `lince` y `tools/tantivy-topk`; indexa Tantivy y Lucene si falta la marca `.work/C/refs-indexed` y la escribe al terminar |
+| `index --corpus C` | borra `engines/lince/idx` del clon y corre `/usr/bin/time -v -o .work/C/out/time-index-lince.txt make -C engines/lince index` con `CORPUS` del clon |
+| `bench --corpus C [--warmup S] [--iter N]` | corre en el clon `make bench ENGINES="tantivy-0.26 lucene-10.4.0 lince"` con los siete comandos, `WARMUP_TIME=S` (60) y `NUM_ITER=N` (10); copia `results.json` a `.work/C/out/results.json` y escribe en `.work/C/out/serve-rss.txt` el máximo `VmHWM` (kB) leído de `/proc` del proceso `lince-serve` |
+| `topk --corpus C` | escribe `.work/C/out/topk-lince.jsonl` y `.work/C/out/topk-tantivy.jsonl` (§3.3) |
+| `table --corpus C` | escribe `.work/C/out/latency-table.md` (§7.2) |
+| `metrics --corpus C` | escribe `.work/C/out/metrics.json` (§7.3) |
+
+`setup` y `bench` ponen `JAVA_HOME=.work/jdk` y su `bin/` al frente de `PATH`. Ningún subcomando instala paquetes del sistema ni usa sudo.
+
+## 7. Medición, umbrales y conclusiones
+
+### 7.1 Umbrales [diseño, fijados antes de medir]
+
+| Medida | Umbral |
+|---|---|
+| Consultas excluidas por estar en «Documented count differences» | ≤ 3 |
+| Solapamiento medio de top-10 frente a Tantivy en `TOP_10` | ≥ 0.95 |
+| Razón de latencia lince / tantivy-0.26, por comando | ≤ 3.0 |
+| Razón de latencia lince / lucene-10.4.0, por comando | ≤ 3.0 |
+| Pico de RSS de `make -C engines/lince index` (`/usr/bin/time -v`) | ≤ 6 291 456 kB (6 GiB) |
+| Pico de RSS (`VmHWM`) de `lince-serve` durante `make bench` | ≤ 8 388 608 kB (8 GiB) |
+
+- Solapamiento de una consulta: `|ids_lince ∩ ids_tantivy| / max(|ids_lince|, |ids_tantivy|)`, y 1 si ambos están vacíos. Se promedia sobre las 962 consultas.
+- Latencia de un motor en un comando: media aritmética de todas las duraciones de `results.json` de ese comando (todas las consultas, todas las iteraciones).
+
+### 7.2 Tabla comparativa
+
+Markdown con una fila por (comando, etiqueta principal) — siete comandos × `term`, `intersection`, `union`, `phrase`, `intersection_union`, `negated`, `two-phase-critic` — y columnas `command`, `tag`, `lince`, `tantivy-0.26`, `lucene-10.4.0` (latencia media en µs) más las dos razones. Ninguna celda vacía.
+
+### 7.3 Métricas
+
+`metrics.json`: `num_docs`, `index_seconds` (tiempo de pared de `time -v`), `index_bytes` (suma de tamaños de `idx/`, como `du -sb`), `index_rss_kb`, `serve_rss_kb`, todos números positivos.
+
+### 7.4 Conclusión permitida por medición
+
+- `COUNT` y `*_COUNT`, con conteos iguales: **equivalente** (mismo contrato); la diferencia de latencia es real para esta máquina y esta corrida.
+- `TOP_10`, `TOP_100`, `TOP_1000`: **comparable** (misma pregunta; el top-k puede diferir y Lucene puntúa con otros parámetros); la diferencia es un costo, nunca un «más rápido».
+- Ninguna conclusión de una sola corrida se presenta como ventaja general (regla del README del tablero). Las cifras del tablero en AWS no se usan como referencia.
+
+## 8. Fases del producto
+
+1. **K1 — Motor correcto en subconjunto**: índice, consulta, BM25, protocolo y herramientas de medición; conteos iguales a las referencias sobre `dev`.
+2. **K2 — Corpus completo y rendimiento**: indexado paralelo con memoria acotada, poda block-max, conteo con bitsets; corrida completa de `make bench`, tabla y métricas.
+3. **K3 — Publicación**: resultados en el README, repositorio público y pull request al tablero.
+
+## 9. Decisiones cerradas
+
+**D01. Lenguaje y toolchain.**
+Rust estable, edición 2024 (rustc 1.98.1 en la máquina; el runner de CI trae 1.100.1); el motor solo depende de `serde_json` 1 y `memmap2` 0.9, con `Cargo.lock` versionado.
+Razón: el tablero ya compila Rust con Cargo para Tantivy, no requiere sudo, da control de memoria y SIMD por autovectorización; las dos crates no son motores de búsqueda.
+
+**D02. Formato del índice en disco.**
+Segmento único con diccionario ordenado de registros fijos, posteos y posiciones en bloques de 128, normas de un byte e ids de documento (§5).
+Razón: la búsqueda binaria sobre mmap evita cargar el vocabulario de millones de términos y el índice es de solo lectura.
+
+**D03. Compresión de posteos y posiciones.**
+FOR (empaquetado de bits con ancho por bloque) en bloques de 128 para deltas de doc id, frecuencias y deltas de posición; cola en VByte; sin bitsets en disco.
+Razón: es el esquema de Tantivy (FOR-delta, bloques de 128), decodifica rápido con autovectorización y es simple de verificar; los bitsets se construyen en consulta (D06).
+
+**D04. Saltos y tamaño de bloque.**
+Un nivel de saltos, una cabecera por bloque de 128 documentos con último doc id, largo, desplazamiento de posiciones y cota block-max `f32` exacta.
+Razón: Tantivy usa un nivel cada 128; Lucene bajó a dos niveles y ganó velocidad; un nivel basta para un solo campo y cada cabecera sirve a la vez para saltar y para podar.
+
+**D05. Estrategia top-k.**
+Block-Max WAND para disyunciones, block-max AND para conjunciones (MUST) con las SHOULD sumadas por avance, salto por bloques para un término; las consultas de solo palabras vacías no tienen caso especial.
+Razón: es lo que usa Tantivy, la referencia del top-k; la única consulta de solo palabras vacías del tablero es `the`, de un término, donde la poda por bloque basta.
+
+**D06. COUNT y TOP_k_COUNT.**
+COUNT de disyunciones con ventanas de 4 096 documentos como bitset y popcount; de conjunciones, intersección con saltos sin decodificar frecuencias; TOP_k_COUNT con evaluación exhaustiva puntuada y montículo de k.
+Razón: popcount por ventanas es lo que da ventaja a Tantivy y Lucene en COUNT; TOP_k_COUNT necesita visitar todos los documentos, así que la poda no aplica.
+
+**D07. Frases y frases dentro de intersecciones (two-phase-critic).**
+Evaluación en dos fases: aproximación por intersección de los documentos de todos los términos (empezando por el de menor df) y verificación por intersección de arreglos de posiciones desplazados; en `+"a b" +c` la verificación de frase corre solo cuando el documento ya casó con todas las demás cláusulas MUST.
+Razón: verificar posiciones es lo caro; así se verifica el mínimo de documentos, como Tantivy y Lucene.
+
+**D08. Reordenamiento de documentos.**
+No se reordena: doc id = orden de línea del corpus.
+Razón: el protocolo solo transmite conteos, la comparación se hace contra Tantivy y Lucene sin `-bp`, y el orden fijo da determinismo y ahorra el costo de la bisección recursiva.
+
+**D09. Segmentos y mezcla.**
+Segmentos temporales por rangos contiguos de documentos con presupuesto total de 2 GiB en memoria; mezcla final en flujo, término por término y bloque a bloque, a un único segmento; los temporales se borran.
+Razón: como los rangos son contiguos, la mezcla es concatenación con desplazamiento y no necesita cargar ninguna lista entera; deja margen bajo el umbral de 6 GiB.
+
+**D10. mmap y caché.**
+Todo el índice se lee con mmap de solo lectura (`memmap2`), sin caché propia, sin `madvise` ni páginas grandes.
+Razón: el tablero mide en caliente con los datos en la caché de páginas; Tantivy y Lucene también leen por mmap.
+
+**D11. Paralelismo en el indexado.**
+Hasta 6 hilos construyen segmentos en paralelo (uno por núcleo físico del Ryzen 5 5600G); un hilo lee stdin; la consulta es de un hilo.
+Razón: 6 núcleos físicos; el tablero mide consulta de un hilo.
+
+**D12. SIMD.**
+Compilación con `-C target-cpu=native` (AVX2, BMI2, POPCNT presentes; AVX-512 ausente [hecho, `/proc/cpuinfo`]) y autovectorización de LLVM; sin intrínsecos escritos a mano.
+Razón: es lo que hace Tantivy y mantiene el código portable y verificable.
+
+**D13. Parser de consultas.**
+Parser propio de la gramática de §4.2; lo demás responde `UNSUPPORTED`.
+Razón: cubre el 100 % de `queries.txt` (solo `a-z`, espacio, `"`, `+`, `-`) sin implementar todo el lenguaje de Lucene.
+
+**D14. Subconjunto de desarrollo.**
+Las primeras 100 000 líneas de `corpus.json` (`.work/dev`).
+Razón: indexa en minutos para los tres motores, conserva el formato real y permite comparar conteos y top-10 antes del corpus completo.
+
+**D15. Orden de fases.**
+K1 corrección sobre `dev`, K2 corpus completo y rendimiento, K3 publicación (§8).
+Razón: un error de semántica cuesta poco de encontrar en `dev`; el rendimiento solo se mide con el corpus completo; publicar exige tener resultados.
+
+**D16. Umbrales numéricos.**
+Los de §7.1.
+Razón: las referencias dan 0 diferencias de conteo entre sí, así que 3 exclusiones solo cubren casos raros; con la misma fórmula y normas que Tantivy el top-10 solo debería diferir por empates y redondeo; 3.0 pone a lince en el mismo orden de magnitud sin exigir paridad con motores de años; los picos de RSS dejan memoria para el sistema y la caché de páginas en 14 GiB.
+
+**D17. Salida de depuración y referencia de Tantivy.**
+`lince-debug` y `tools/tantivy-topk` con el formato de §3.3; `tantivy-topk` usa `tantivy = "0.26"` con el `Cargo.lock` del adaptador del tablero (tantivy 0.26.0) y el mismo `QueryParser` sobre el campo `text`.
+Razón: el protocolo solo transmite conteos y el adaptador de Tantivy no imprime ids; comparar por url evita depender de los ids internos.
+
+**D18. Instalación de Java, CMake y compiladores.**
+Sin sudo: Rust y Cargo ya están en la máquina; JDK Temurin 21.0.8+9 portable en `.work/jdk` (la versión del `RUNNING.md` del tablero), verificado por sha256; CMake no se instala.
+Razón: Lucene 10.4.0 exige Java 21 y la máquina tiene 17; CMake solo lo usaría PISA (D19).
+
+**D19. PISA como tercera referencia.**
+No se incluye.
+Razón: los criterios piden Tantivy y Lucene, PISA requiere CMake (no instalado) y alarga cada corrida.
+
+**D20. Licencia.**
+MIT.
+Razón: es la licencia del tablero, así que la carpeta `engines/lince` entra sin conflicto, y es OSI.
+
+**D21. Contenido y momento del pull request.**
+En K3, después de la corrida completa: un fork de `quickwit-oss/search-benchmark-game` con una rama que solo agrega `engines/lince/` (sin `idx/` ni `target/`), con título «Add lince engine» y un cuerpo que describe el motor, la máquina, las razones de latencia con su conclusión permitida (§7.4) y que el código se escribió con asistencia de IA. Las respuestas a la revisión de los mantenedores quedan fuera del plan y las decide César.
+Razón: el PR solo tiene sentido con resultados medidos; declarar la autoría asistida evita un conflicto con una política no documentada.
+
+**D22. Hueco: revisión, plazos, CLA, edad y política de IA del tablero.**
+Se tratan como no documentados [hecho: ni CONTRIBUTE.md ni el README los mencionan]; el criterio es un PR abierto, no aceptado, y el PR declara la asistencia de IA.
+Razón: no hay fuente que los fije y la aceptación depende de terceros.
+
+**D23. Hueco: latencias actuales del tablero.**
+Obtenidas del `results.json` del tablero en la revisión fijada: media de medianas en COUNT de 769 µs (tantivy-0.26) y 722 µs (lucene-10.4.0) sobre 962 consultas, en AWS; no se usan como referencia.
+Razón: la comparación vale solo en la misma máquina y la misma corrida.
+
+**D24. Hueco: tamaño del corpus y número de documentos.**
+El archivo comprimido mide 2 515 058 275 bytes [hecho, `Content-Length`]; el número exacto de documentos se toma de `metrics.json` (`num_docs`) tras el primer indexado completo.
+Razón: solo se conoce tras descargar y transformar.
+
+**D25. Hueco: tamaño de los índices de referencia y si caben en caché.**
+Se mide con `du -sb` en K2; `make bench` corre motor por motor, así que basta que cada índice quepa por separado.
+Razón: no hay fuente con la cifra.
+
+**D26. Hueco: consultas por etiqueta.**
+962 consultas: union 301, intersection 300, phrase 300, intersection_union 40, negated 19, term 1, two-phase-critic 1 [hecho].
+Razón: contado en `queries.txt` de la revisión fijada.
+
+**D27. Hueco: apóstrofos y conteos entre referencias.**
+No aplica: corpus y consultas solo tienen `[a-z ]` y signos de consulta; el `results.json` publicado da 0 diferencias de COUNT entre tantivy-0.26 y lucene-10.4.0 [hecho]. Las diferencias locales se miden en cada corrida.
+Razón: `corpus_transform.py` elimina toda no letra.
+
+**D28. Hueco: ruido de medición sin aislamiento de CPU.**
+No se aísla CPU ni se fija el gobernador (requiere root); se usan `WARMUP_TIME=60` y `NUM_ITER=10` del tablero y la conclusión se limita a una corrida.
+Razón: el umbral 3.0 es holgado frente al ruido y no se hacen afirmaciones finas de velocidad.
+
+**D29. Hueco: aceptación de motores nuevos.**
+No se puede asegurar; el objetivo verificable es el PR abierto.
+Razón: lo deciden los mantenedores.
+
+**D30. Parámetros de BM25.**
+`k1 = 1.2`, `b = 0.75`, con el factor `(k1 + 1)` (§4.3).
+Razón: son los de Tantivy 0.26 y los de `BM25Similarity()` por defecto de Lucene; el adaptador de Lucene del tablero usa 0.9/0.4, que se documenta como diferencia.
+
+**D31. Normas y estadísticas.**
+`SmallFloat.intToByte4` para la longitud, `avgdl = total_tokens / N`, `N` = todos los documentos.
+Razón: la tabla es idéntica a la de Tantivy (verificado) y así las puntuaciones coinciden con la referencia del top-k.
+
+**D32. Tokenización.**
+La de §4.1.
+Razón: replica el StandardTokenizer de Lucene en el texto del tablero y documenta la única diferencia con Tantivy (tokens largos).
+
+**D33. Respuesta de TOP_k.**
+`1`.
+Razón: es lo que imprimen los adaptadores de Tantivy y Lucene.
+
+**D34. Carpeta del motor autocontenida.**
+`engines/lince/` contiene todo lo que necesita el tablero y se copia tal cual al clon y al PR.
+Razón: el mismo árbol se mide localmente y se propone, sin diferencias entre lo medido y lo enviado.
+
+**D35. Área de trabajo y clones.**
+`.work/dev` y `.work/full`, cada uno con su clon del tablero en la revisión fijada, su `corpus.json` y sus índices.
+Razón: los índices de cada corpus conviven sin reindexar las referencias al cambiar de corpus.
+
+**D36. Estadística de latencia.**
+Media aritmética de todas las duraciones por comando (§7.1).
+Razón: es la «media de las duraciones» que pide la idea y se calcula igual para los tres motores.
+
+**D37. Lista de diferencias documentadas.**
+Sección `## Documented count differences` del README del motor, un elemento por consulta con la forma ``- `<consulta>`: <motivo>``; sin elementos si no hay diferencias.
+Razón: la lista se lee mecánicamente para excluir esas consultas y contarlas contra el umbral.
+
+**D38. Idioma del README del motor.**
+Inglés.
+Razón: va en el PR a un repositorio en inglés; el resto de la documentación es en español (contradicción resuelta, ver §10).
+
+**D39. Repositorio remoto.**
+`github.com/CesarManzoCode/lince`, privado hasta K3 y público en K3.
+Razón: la idea fija el nombre y el usuario; publicar el historial antes de tener resultados no aporta.
+
+**D40. CI.**
+`.github/workflows/ci.yml` en `ubuntu-24.04` con `actions/checkout@v7` y `make check`.
+Razón: el runner trae Rust, rustfmt, Python 3 y make; el CI corre el mismo comando que el chequeo local.
+
+**D41. Comando único de chequeo.**
+`make check`: `cargo fmt --check` y `cargo test` de `engines/lince` y `tools/tantivy-topk` si existen, y `python3 -m unittest discover -s tests -t .` si existe `tests/`.
+Razón: formato y pruebas en una entrada; sale con 0 cuando todavía no hay producto.
+
+**D42. Conclusiones permitidas.**
+Las de §7.4.
+Razón: el README del tablero pide comunicación razonable y el método exige declararlas antes de medir.
+
+**D43. Desempate del top-k.**
+A igual puntuación gana el id interno menor.
+Razón: es determinista y no cambia conteos; el solapamiento compara conjuntos.
+
+## 10. Contradicciones resueltas
+
+- Idioma: la documentación del proyecto va en español, pero el README de `engines/lince` va en inglés porque es parte del PR al tablero (D38).
+- BM25 «lo más cercano posible al de Lucene» frente a top-k igual a Tantivy: el adaptador de Lucene del tablero usa `k1 = 0.9, b = 0.4` y Tantivy `1.2, 0.75`; lince usa la fórmula de Lucene con los parámetros por defecto de Lucene, que son los de Tantivy (D30).
+- La idea dice «en la máquina de César con 14 GiB de RAM» y el entorno dice 16 GB: `free` reporta 14 GiB totales [hecho]; los umbrales usan 14 GiB.

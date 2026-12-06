@@ -1,0 +1,10 @@
+/vault/private/
+/AGENTS.md
+/CLAUDE.md
+/.claude/
+/.work/
+/engines/lince/target/
+/engines/lince/idx/
+/engines/lince/idx.tmp/
+/tools/tantivy-topk/target/
+__pycache__/
