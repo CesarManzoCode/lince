@@ -20,7 +20,10 @@ const K: usize = 10;
 
 /// One output line: the query and its hits as `(id, score)` pairs.
 fn output_line(query: &str, hits: &[(String, Score)]) -> serde_json::Result<String> {
-    let mut out = format!("{{\"query\": {}, \"hits\": [", serde_json::to_string(query)?);
+    let mut out = format!(
+        "{{\"query\": {}, \"hits\": [",
+        serde_json::to_string(query)?
+    );
     for (i, (id, score)) in hits.iter().enumerate() {
         if i > 0 {
             out.push_str(", ");
@@ -46,7 +49,11 @@ fn top_hits(
     };
     let mut top: Vec<(Score, DocAddress)> =
         searcher.search(&query, &TopDocs::with_limit(K).order_by_score())?;
-    top.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal).then(a.1.cmp(&b.1)));
+    top.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(Ordering::Equal)
+            .then(a.1.cmp(&b.1))
+    });
     let mut hits = Vec::with_capacity(top.len());
     for (score, address) in top {
         let doc: TantivyDocument = searcher.doc(address)?;
@@ -111,7 +118,10 @@ mod tests {
 
     #[test]
     fn empty_hits() {
-        assert_eq!(output_line("the", &[]).unwrap(), r#"{"query": "the", "hits": []}"#);
+        assert_eq!(
+            output_line("the", &[]).unwrap(),
+            r#"{"query": "the", "hits": []}"#
+        );
     }
 
     #[test]
