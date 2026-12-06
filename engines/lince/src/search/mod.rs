@@ -1,14 +1,20 @@
 //! Query evaluation (contract §4.2, §4.3, D05 to D07, D43, D50): builds a
 //! tree of [`Scorer`]s from a parsed [`Query`] and runs it through a collector.
 //!
-//! `COUNT` and `TOP_k_COUNT` evaluate exhaustively; `TOP_k` prunes with the
-//! block-max bounds of the index ([`pruning`]) and returns the same hits.
+//! `TOP_k` prunes with the block-max bounds of the index ([`pruning`]) and
+//! returns the same hits as the exhaustive top-k. `COUNT` and `TOP_k_COUNT`
+//! take the fast paths of [`counting`] (D06, D51): windows of 4 096 documents
+//! as bitsets for disjunctions, intersections on doc ids alone for
+//! conjunctions, and one scored pass with the heap and the count. The
+//! exhaustive collectors stay as the reference of the tests.
 
 pub mod collector;
+pub mod counting;
 pub mod pruning;
 pub mod scorer;
 
-pub use collector::{Hit, count, top_k, top_k_count, top_k_exhaustive};
+pub use collector::{Hit, count_exhaustive, top_k, top_k_count_exhaustive, top_k_exhaustive};
+pub use counting::{count, top_k_count};
 pub use scorer::{BoxedScorer, Scorer};
 
 use crate::index::Index;
@@ -108,21 +114,27 @@ fn leaf_scorer<'a>(index: &'a Index, leaf: &Leaf) -> Option<BoxedScorer<'a>> {
             Some(scorer)
         }
         Leaf::Phrase(terms) => {
-            let mut infos = Vec::with_capacity(terms.len());
-            for term in terms {
-                infos.push(index.find_term(term.as_bytes())?);
-            }
-            // The idf of a phrase is the sum of the idf of its terms, in order.
-            let mut idf = 0.0f32;
-            for info in &infos {
-                idf += scoring::idf(u64::from(info.df), num_docs);
-            }
-            let cursors = infos.iter().map(|info| index.postings(info)).collect();
-            let dfs: Vec<u32> = infos.iter().map(|info| info.df).collect();
-            let bm25 = Bm25::new(idf, index.avgdl());
-            let scorer: BoxedScorer<'a> =
-                Box::new(PhraseScorer::new(cursors, &dfs, bm25, index.norms()));
+            let scorer: BoxedScorer<'a> = Box::new(phrase_scorer(index, terms)?);
             Some(scorer)
         }
     }
+}
+
+/// Scorer of the phrase `terms` (at least two), or `None` if some term is not
+/// in the dictionary.
+pub(crate) fn phrase_scorer<'a>(index: &'a Index, terms: &[String]) -> Option<PhraseScorer<'a>> {
+    let num_docs = u64::from(index.num_docs());
+    let mut infos = Vec::with_capacity(terms.len());
+    for term in terms {
+        infos.push(index.find_term(term.as_bytes())?);
+    }
+    // The idf of a phrase is the sum of the idf of its terms, in order.
+    let mut idf = 0.0f32;
+    for info in &infos {
+        idf += scoring::idf(u64::from(info.df), num_docs);
+    }
+    let cursors = infos.iter().map(|info| index.postings(info)).collect();
+    let dfs: Vec<u32> = infos.iter().map(|info| info.df).collect();
+    let bm25 = Bm25::new(idf, index.avgdl());
+    Some(PhraseScorer::new(cursors, &dfs, bm25, index.norms()))
 }

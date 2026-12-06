@@ -175,7 +175,13 @@ impl Index {
 
     /// Cursor positioned on the first document of the term.
     pub fn postings(&self, info: &TermInfo) -> PostingCursor<'_> {
-        PostingCursor::new(&self.postings, &self.positions, info)
+        PostingCursor::new(&self.postings, &self.positions, info, true)
+    }
+
+    /// Cursor positioned on the first document of the term that decodes only
+    /// doc ids: no frequencies and no positions (contract D06).
+    pub fn doc_postings(&self, info: &TermInfo) -> PostingCursor<'_> {
+        PostingCursor::new(&self.postings, &self.positions, info, false)
     }
 
     /// Reader of the block headers of the term, on its first block.
@@ -202,10 +208,13 @@ impl Index {
 
 /// Iterator over the postings of one term. It starts on the first document;
 /// `doc()` is [`TERMINATED`] once exhausted. `freq()`, `positions()` and the
-/// block accessors are only meaningful before that.
+/// block accessors are only meaningful before that. A cursor without
+/// frequencies decodes only the doc ids of each block and has no `freq()` nor
+/// `positions()`.
 pub struct PostingCursor<'a> {
     postings: &'a [u8],
     positions: &'a [u8],
+    with_freqs: bool,
     num_blocks: usize,
     full_blocks: usize,
     tail_len: usize,
@@ -231,11 +240,17 @@ pub struct PostingCursor<'a> {
 }
 
 impl<'a> PostingCursor<'a> {
-    fn new(postings: &'a [u8], positions: &'a [u8], info: &TermInfo) -> PostingCursor<'a> {
+    fn new(
+        postings: &'a [u8],
+        positions: &'a [u8],
+        info: &TermInfo,
+        with_freqs: bool,
+    ) -> PostingCursor<'a> {
         let df = info.df as usize;
         let mut cursor = PostingCursor {
             postings,
             positions,
+            with_freqs,
             num_blocks: df.div_ceil(BLOCK_LEN),
             full_blocks: df / BLOCK_LEN,
             tail_len: df % BLOCK_LEN,
@@ -297,15 +312,17 @@ impl<'a> PostingCursor<'a> {
         let len = self.len;
         let mut pos = self.header + BLOCK_HEADER_LEN;
         read_stream(self.postings, &mut pos, &mut self.docs[..len]);
-        read_stream(self.postings, &mut pos, &mut self.freqs[..len]);
-        debug_assert_eq!(pos, self.header + BLOCK_HEADER_LEN + self.data_len);
         let mut doc = self.base;
         for d in &mut self.docs[..len] {
             doc += *d;
             *d = doc;
         }
-        for f in &mut self.freqs[..len] {
-            *f += 1;
+        if self.with_freqs {
+            read_stream(self.postings, &mut pos, &mut self.freqs[..len]);
+            debug_assert_eq!(pos, self.header + BLOCK_HEADER_LEN + self.data_len);
+            for f in &mut self.freqs[..len] {
+                *f += 1;
+            }
         }
         debug_assert_eq!(doc, self.last_doc);
         self.idx = 0;
@@ -355,13 +372,38 @@ impl<'a> PostingCursor<'a> {
         self.doc
     }
 
+    /// Calls `f` with the documents `< end` from the current one on, a block
+    /// at a time, as a slice of doc ids and the slice of their frequencies
+    /// (meaningless without frequencies); then the cursor is on the first
+    /// document `>= end`, which it returns.
+    pub fn drain_until<F>(&mut self, end: u32, mut f: F) -> u32
+    where
+        F: FnMut(&[u32], &[u32]),
+    {
+        while self.doc < end {
+            let docs = &self.docs[self.idx..self.len];
+            let n = docs.partition_point(|&d| d < end);
+            f(&docs[..n], &self.freqs[self.idx..self.idx + n]);
+            self.idx += n;
+            if self.idx < self.len {
+                self.doc = self.docs[self.idx];
+            } else if self.next_block() {
+                self.decode_block();
+                self.doc = self.docs[0];
+            }
+        }
+        self.doc
+    }
+
     /// Term frequency in the current document.
     pub fn freq(&self) -> u32 {
+        debug_assert!(self.with_freqs, "cursor without frequencies");
         self.freqs[self.idx]
     }
 
     /// Positions of the term in the current document, ascending.
     pub fn positions(&mut self) -> &[u32] {
+        assert!(self.with_freqs, "cursor without frequencies");
         if !self.positions_ready {
             self.decode_positions();
         }

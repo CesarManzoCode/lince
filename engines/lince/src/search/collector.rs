@@ -1,7 +1,7 @@
 //! Collectors: count without scores, top-k with a heap (score descending,
 //! ties by ascending doc id, D43) and top-k plus the total count (D06).
-//! `top_k` prunes (D05, D50); the exhaustive top-k stays for `TOP_k_COUNT`
-//! and as the reference of the tests.
+//! `top_k` prunes (D05, D50); the exhaustive collectors over the scorer tree
+//! are the reference of the fast paths in [`super::counting`] and of the tests.
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -111,8 +111,8 @@ where
     }
 }
 
-/// Number of matching documents; nothing is scored.
-pub fn count(index: &Index, query: &Query) -> u64 {
+/// Number of matching documents through the scorer tree; nothing is scored.
+pub fn count_exhaustive(index: &Index, query: &Query) -> u64 {
     let mut scorer = build(index, query, false);
     let mut count = 0u64;
     for_each_match(&mut *scorer, |_, _| count += 1);
@@ -132,11 +132,12 @@ pub fn top_k(index: &Index, query: &Query, k: usize) -> Vec<Hit> {
 
 /// The `k` best documents, scoring every matching document.
 pub fn top_k_exhaustive(index: &Index, query: &Query, k: usize) -> Vec<Hit> {
-    top_k_count(index, query, k).0
+    top_k_count_exhaustive(index, query, k).0
 }
 
-/// The `k` best documents and the number of matching documents.
-pub fn top_k_count(index: &Index, query: &Query, k: usize) -> (Vec<Hit>, u64) {
+/// The `k` best documents and the number of matching documents, through the
+/// scorer tree.
+pub fn top_k_count_exhaustive(index: &Index, query: &Query, k: usize) -> (Vec<Hit>, u64) {
     let mut scorer = build(index, query, true);
     let mut top = TopK::new(k);
     let mut count = 0u64;
