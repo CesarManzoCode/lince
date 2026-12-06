@@ -283,7 +283,7 @@ fn jsonl_assigns_doc_ids_in_line_order() {
         "{\"id\": \"u1\", \"text\": \"\", \"sort_field\": 1}\n",
         "{\"sort_field\": 2, \"text\": \"world hello hello\", \"id\": \"u2\"}\n",
     );
-    let stats = index_jsonl(input.as_bytes(), &dir, 1).unwrap();
+    let stats = index_jsonl(input.as_bytes(), &dir, 1, 2).unwrap();
     assert_eq!(stats.num_docs, 3);
     assert_eq!(stats.total_tokens, 5);
     assert_eq!(stats.num_terms, 2);
@@ -308,7 +308,7 @@ fn jsonl_assigns_doc_ids_in_line_order() {
         "{\"id\": \"x\"}\n",
         "\n",
     ] {
-        assert!(index_jsonl(bad.as_bytes(), &dir, 1).is_err(), "{bad:?}");
+        assert!(index_jsonl(bad.as_bytes(), &dir, 1, 2).is_err(), "{bad:?}");
     }
     let _ = fs::remove_dir_all(&dir);
 }
