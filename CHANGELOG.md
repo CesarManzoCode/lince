@@ -11,3 +11,4 @@ Formato: una sección por versión, con los cambios y las decisiones que afectan
 - Comando único de chequeo (`make check`), CI que lo corre y licencia MIT.
 - Paquete Rust `engines/lince` con su Makefile, tokenizador (§4.1), parser de consultas (§4.2) y los binarios `lince-index`, `lince-serve` y `lince-debug` (aún mínimos).
 - Formato de índice (§5, D44), codificación FOR y VByte, normas `SmallFloat` y BM25 en `f32` (módulo `scoring`), indexador por segmentos con mezcla en flujo y cotas block-max (D45), lector por mmap con cursor de posteo; `lince-index` construye el índice desde el JSONL del corpus.
+- Evaluación de consultas (D46): término, frase en dos fases, conjunción con saltos, disyunción, MUST con SHOULD y exclusión; recolectores de conteo, top-k con montículo (desempate D43) y top-k más conteo. `lince-serve` responde el protocolo de §3.2 y `lince-debug` escribe los 10 mejores de §3.3.

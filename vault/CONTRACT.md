@@ -351,6 +351,14 @@ Razón: §5 fija el contenido pero no los anchos ni el orden; cabeceras intercal
 El presupuesto de memoria se estima con la capacidad de los vectores de posteo y un costo fijo por término; al superarlo, tras el documento en curso, los términos se ordenan por bytes y se vuelcan a `segment-NNNNN.tmp` (VByte: término, `df`, delta de doc id, `tf`, deltas de posición). La mezcla corre siempre, incluso con un solo segmento, y los temporales se borran al final; `meta.bin` se escribe al último. Las normas (un byte por documento) quedan en memoria y las urls se escriben en flujo.
 Razón: con el mismo camino de escritura el índice final no depende del presupuesto (es idéntico byte a byte con uno o muchos segmentos), y la cota block-max necesita `N`, `avgdl` y `df` finales, que solo se conocen tras leer todo el corpus.
 
+**D46. Evaluación de consultas en K1.**
+Cada nodo es un iterador con `doc`, `next`, `advance`, `matches`, `score` y `cost` (`engines/lince/src/search/`): término, frase (aproximación por intersección de sus términos de menor a mayor `df` y verificación de posiciones), conjunción (salto por `advance` en orden de costo y después las verificaciones de dos fases), disyunción exacta, MUST con SHOULD que solo suman y exclusión. Una hoja con un término ausente del diccionario no casa: si es MUST vacía la consulta; si es SHOULD o MUST_NOT se descarta. `COUNT` omite las SHOULD cuando hay MUST. La puntuación es la suma en `f32` de las MUST en orden de cláusula más la suma de las SHOULD que casan en orden de cláusula; en K1 los recolectores son exhaustivos.
+Razón: el orden de suma fijo hace reproducibles las puntuaciones exactas en la prueba de fuerza bruta; un orden de suma distinto al de Tantivy no cambia conteos y solo puede cambiar el último bit de una puntuación [hipótesis: su efecto en el top-10 se mide con el solapamiento de §7.1]; la poda block-max y los bitsets de K2 entran como otros iteradores y recolectores sobre la misma interfaz.
+
+**D47. Lectura de líneas en `lince-serve`.**
+Se lee por bytes hasta `\n` y se quita un `\r` final; una línea que no es UTF-8 responde `UNSUPPORTED`; un índice que no abre termina con error en stderr sin escribir en stdout.
+Razón: el protocolo exige una línea por línea de entrada (§3.2) y una línea mal codificada no debe cortar la corrida.
+
 ## 10. Contradicciones resueltas
 
 - Idioma: la documentación del proyecto va en español, pero el README de `engines/lince` va en inglés porque es parte del PR al tablero (D38).
