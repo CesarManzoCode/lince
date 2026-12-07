@@ -32,3 +32,22 @@ Ties in top-k are broken by the lower internal doc id, which is the line number 
 ## Documented count differences
 
 There are no documented count differences with Tantivy 0.26 or Lucene 10.4.0 at this time.
+
+## Results
+
+One full run of the benchmark on 2026-12-06, on an AMD Ryzen 5 5600G with 14 GiB of RAM under Arch Linux, without CPU isolation: the full corpus (5,032,104 documents), the 962 queries of `queries.txt` and the seven commands, with `WARMUP_TIME=60` and `NUM_ITER=10`, against tantivy-0.26 and lucene-10.4.0 in the same run. Counts were identical to both engines for every query and command.
+
+Mean latency ratio (lince / reference; the mean of all durations of the command; above 1 means lince took longer):
+
+| Command | lince / tantivy-0.26 | lince / lucene-10.4.0 |
+|---|---:|---:|
+| COUNT | 1.50 | 1.47 |
+| TOP_10 | 1.87 | 2.10 |
+| TOP_100 | 1.99 | 1.92 |
+| TOP_1000 | 1.92 | 1.83 |
+| TOP_10_COUNT | 1.20 | 0.71 |
+| TOP_100_COUNT | 1.20 | 0.69 |
+| TOP_1000_COUNT | 1.19 | 0.69 |
+
+With identical counts, `COUNT` and the `*_COUNT` commands answer the same question with the same result, so these ratios hold for this machine and this run. `TOP_10`, `TOP_100` and `TOP_1000` are comparable but not identical (top-k can differ, and the Lucene engine scores with `k1 = 0.9, b = 0.4`), so their ratios are a cost, not a speed ranking. This is a single run on a single machine: it is not a general claim that lince is faster or slower than any other engine.
+
