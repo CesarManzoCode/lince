@@ -11,7 +11,7 @@ Qué debe hacer el sistema y por qué está hecho así: [`vault/CONTRACT.md`](va
 | K0 | Fundación: contrato, investigación, CI y comando de chequeo | hecho |
 | K1 | Motor correcto sobre un subconjunto de 100 000 artículos, con los mismos conteos que Tantivy y Lucene | hecho |
 | K2 | Corpus completo, rendimiento, tabla comparativa y métricas | hecho |
-| K3 | Resultados publicados y pull request al tablero | hecho: repositorio público y [pull request #101](https://github.com/quickwit-oss/search-benchmark-game/pull/101) abierto |
+| K3 | Resultados publicados y pull request al tablero | Cerrada |
 
 ## Uso
 
@@ -86,6 +86,19 @@ Conclusión permitida por grupo de comandos (§7.4 del contrato):
 - **`TOP_10`, `TOP_100`, `TOP_1000`**: lince es **comparable** (misma pregunta; el top-k puede diferir y el adaptador de Lucene puntúa con `k1 = 0.9, b = 0.4`). La diferencia es un costo: lince tardó entre 1.87 y 1.99 veces lo de Tantivy 0.26 y entre 1.83 y 2.10 veces lo de Lucene 10.4.0.
 
 Es una sola corrida en una sola máquina: ninguna cifra es una afirmación general de velocidad ni se compara con las del tablero en AWS. Las etiquetas donde lince queda más lejos de las referencias están en [`LIMITATIONS.md`](LIMITATIONS.md).
+
+### K3: publicación
+
+Cierre del 2026-12-06. No hay corrida nueva: se publican las cifras de la corrida completa de K2.
+
+| Medida | Resultado |
+|---|---|
+| `bench/results/latency-table.md` y `bench/results/metrics.json` | idénticos a los de la corrida completa medida |
+| Repositorio `CesarManzoCode/lince` | público |
+| Pull request al tablero | [#101](https://github.com/quickwit-oss/search-benchmark-game/pull/101), «Add lince engine»: un commit sobre la revisión fijada `4c3b748` que agrega solo los 27 archivos de `engines/lince`, idénticos byte a byte a los de este repositorio al cierre |
+| Corrida en frío | no se hizo (requiere sudo) |
+
+La aceptación del pull request depende de los mantenedores del tablero.
 
 ## Licencia
 

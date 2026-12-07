@@ -20,6 +20,21 @@ Primera versión publicada de lince: un motor de búsqueda de texto completo que
 
 - En una corrida en un AMD Ryzen 5 5600G con 14 GiB: conteos iguales a las dos referencias en las 962 consultas y los siete comandos, sin diferencias documentadas; solapamiento medio de top-10 con Tantivy 0.26 de 0.9936; razón de latencia por comando entre 0.69 y 2.10 frente a las referencias, dentro del umbral de 3.0; indexado en 135.79 s con un pico de 1.15 GiB y servicio con un pico de 0.64 GiB. Es una sola corrida en una sola máquina, no una afirmación general de velocidad.
 
+## K3 — Publicación (2026-12-06)
+
+### Agregado
+
+- Resultados de la corrida completa en `bench/results/` y en el README: documentos, tiempo, tamaño y memoria del indexado y del servicio, conteos, solapamiento de top-10 y latencia por comando frente a Tantivy 0.26 y Lucene 10.4.0, con la conclusión permitida de cada grupo de comandos.
+- Sección «Results» en el README del motor, en inglés, con la corrida, la máquina y las razones de latencia por comando.
+
+### Publicado
+
+- Repositorio público y pull request #101 a quickwit-oss/search-benchmark-game con `engines/lince` tal como está en este repositorio.
+
+### Resultado
+
+- Los archivos publicados son idénticos a los de la corrida completa medida; no hubo corrida nueva, así que las cifras son las de una sola corrida en una sola máquina. La corrida en frío no se hizo por falta de sudo.
+
 ## K2 — Corpus completo y rendimiento (2026-12-06)
 
 ### Agregado
