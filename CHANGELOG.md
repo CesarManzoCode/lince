@@ -12,6 +12,10 @@ Primera versión publicada de lince: un motor de búsqueda de texto completo que
 - Respuesta a los siete comandos del tablero (`COUNT`, `TOP_10`, `TOP_100`, `TOP_1000` y sus variantes `_COUNT`) sobre términos, frases, intersecciones, uniones y exclusiones, con puntuación BM25 y los mismos conteos que Tantivy 0.26 y Lucene 10.4.0.
 - Resultados publicados de la corrida completa en `bench/results/`: latencia media por comando y etiqueta frente a Tantivy 0.26 y Lucene 10.4.0, y documentos, tiempo, tamaño y memoria del indexado y del servicio.
 
+### Publicado
+
+- Repositorio público en https://github.com/CesarManzoCode/lince y [pull request #101](https://github.com/quickwit-oss/search-benchmark-game/pull/101) a quickwit-oss/search-benchmark-game, que agrega solo `engines/lince/` y declara que el código se escribió con asistencia de IA. Está abierto; su aceptación depende de los mantenedores del tablero.
+
 ### Resultado
 
 - En una corrida en un AMD Ryzen 5 5600G con 14 GiB: conteos iguales a las dos referencias en las 962 consultas y los siete comandos, sin diferencias documentadas; solapamiento medio de top-10 con Tantivy 0.26 de 0.9936; razón de latencia por comando entre 0.69 y 2.10 frente a las referencias, dentro del umbral de 3.0; indexado en 135.79 s con un pico de 1.15 GiB y servicio con un pico de 0.64 GiB. Es una sola corrida en una sola máquina, no una afirmación general de velocidad.

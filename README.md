@@ -11,7 +11,7 @@ Qué debe hacer el sistema y por qué está hecho así: [`vault/CONTRACT.md`](va
 | K0 | Fundación: contrato, investigación, CI y comando de chequeo | hecho |
 | K1 | Motor correcto sobre un subconjunto de 100 000 artículos, con los mismos conteos que Tantivy y Lucene | hecho |
 | K2 | Corpus completo, rendimiento, tabla comparativa y métricas | hecho |
-| K3 | Resultados publicados y pull request al tablero | pendiente |
+| K3 | Resultados publicados y pull request al tablero | hecho: repositorio público y [pull request #101](https://github.com/quickwit-oss/search-benchmark-game/pull/101) abierto |
 
 ## Uso
 
