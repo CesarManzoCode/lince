@@ -2,6 +2,25 @@
 
 Formato: una sección por versión, con los cambios y las decisiones que afectan al producto.
 
+## K2 — Corpus completo y rendimiento (2026-12-06)
+
+### Agregado
+
+- Indexado en paralelo con hasta 6 hilos y un presupuesto total de memoria de 2 GiB; el índice resultante es idéntico byte a byte con cualquier número de hilos y cualquier presupuesto.
+- Poda de `TOP_10`, `TOP_100` y `TOP_1000` con Block-Max WAND en uniones y block-max AND en intersecciones, con los mismos resultados que la evaluación exhaustiva.
+- `COUNT` por ventanas de 4 096 documentos como bitsets en uniones e intersección por saltos sin decodificar frecuencias; `TOP_k_COUNT` puntúa y cuenta en una sola pasada.
+- `tools/bench.py table` y `tools/bench.py metrics`: tabla de latencia media por comando y etiqueta frente a Tantivy 0.26 y Lucene 10.4.0, y archivo con documentos, tiempo, tamaño y memoria del indexado y del servicio.
+
+### Cambiado
+
+- Las frecuencias y posiciones de cada bloque se decodifican solo cuando una consulta las pide, y el desempaquetado de bits tiene una versión por ancho. El formato del índice no cambia.
+
+### Resultado
+
+- Sobre el corpus completo del tablero y las 962 consultas: 0 respuestas `UNSUPPORTED` y conteos iguales a Tantivy 0.26 y Lucene 10.4.0 en todos los comandos de conteo, sin consultas excluidas; solapamiento medio de top-10 con Tantivy de al menos 0.95; indexado determinista.
+- Razón de latencia media frente a Tantivy 0.26 y Lucene 10.4.0 de a lo sumo 3.0 en los siete comandos, en una corrida en la misma máquina (por ejemplo, `TOP_10`: 1.87 y 2.10; `COUNT`: 1.50 y 1.47). La primera corrida completa superó el umbral en `TOP_10` y `TOP_100`; el cambio de decodificación lo corrigió.
+- Pico de memoria del indexado por debajo de 6 GiB y del servicio por debajo de 8 GiB.
+
 ## K1 — Motor correcto en el subconjunto de desarrollo (2026-12-06)
 
 ### Agregado
